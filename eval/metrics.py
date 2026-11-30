@@ -37,11 +37,12 @@ class SamplingMetrics:
             if ref_size is not None:  # the test loader is shuffled
                 self.ref_graphs = self.ref_graphs[:ref_size]
 
-    def __call__(self, X, A, mask, mask_adj, step=None, epoch=None, ema=False, invalid=None):
+    def __call__(self, X, A, mask, mask_adj, step=None, epoch=None, ema=False, invalid=None, log_suffix=''):
         """invalid: (n,) bool, graphs to count as invalid whatever their content (Sampler.nan_graphs: graphs whose
         sampling state became NaN / infinite, whose output is class 0 everywhere). They are left out of every metric
-        computed on the generated graphs and count as invalid; their fraction is reported as nan_graphs."""
-        ema_string = '_ema' if ema else ''
+        computed on the generated graphs and count as invalid; their fraction is reported as nan_graphs.
+        log_suffix: appended to the wandb keys (sampling<_ema><log_suffix>/), e.g. one per number of steps."""
+        ema_string = ('_ema' if ema else '') + log_suffix
         n = X.size(0)
         keep = None
         if invalid is not None and invalid.any():

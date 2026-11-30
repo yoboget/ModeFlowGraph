@@ -22,3 +22,13 @@
 The gains actually come from two places:
 the quantile map's stability and speed;
 the η corrector, used at a setting that is not the exact deterministic sampler.
+
+## Distillation:
+
+- States: each training graph gets either one of the teacher's 16 stored states or, half the time (--synthetic 0.5), a synthetic state. A synthetic state is x₀ transported along the conditional quantile path towards x₁ at a random t. To build it in one call I added an optional target step to the quantile maps in utils/noising.py. A direct jump matches step-by-step composition to 1e-15, on the cosine and sparse schedules.
+- Loss: cross-entropy towards the teacher's x₁, over nodes and edges. --data_weight adds the usual denoising loss on real data (default 0).
+- Selection: --invalid drop (default), keep or correct, and --drop_duplicates (off by default). NaN graphs are always left out.
+- Evaluation, before training and every epoch:
+  - Sampling with 1, 2, 4 and 8 quantile-map steps, logged as sampling_ema_nfe<K>/. For this I added a log_suffix argument to the sampling metrics.
+  - On 1,000 held-out pairs: the loss on teacher and synthetic states, and the share of graphs predicted exactly. exact_x0 is the one-step map from x₀; it is the number to watch.
+- Checkpoints: best_run_fcd_nfe<K>_ema.pt for each K, best_run_fcd_ema.pt for --select_nfe (default 4), and last.pt. They carry

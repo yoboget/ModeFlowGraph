@@ -291,18 +291,22 @@ def load_smiles(dataset='qm9'):
         return list(df[col].loc[train_idx]), list(df[col].loc[test_idx])
 
 
+def atomic_numbers(dataset):
+    """Atomic number of each node class of a molecular dataset."""
+    if dataset == 'qm9':
+        return [6, 7, 8, 9]
+    if dataset == 'qm9H':
+        return [1, 6, 7, 8, 9, 0]
+    return [6, 7, 8, 9, 15, 16, 17, 35, 53, 0]
+
+
 def gen_mol(x, adj, mask, dataset, largest_connected_comp=True):
     # x: 32, 9, 5; adj: 32, 4, 9, 9
     x = x.detach().cpu().numpy()
     adj = adj.detach().cpu().numpy()
     mask = mask.detach().cpu().numpy()
 
-    if dataset == 'qm9':
-        atomic_num_list = [6, 7, 8, 9]
-    elif dataset == 'qm9H':
-        atomic_num_list = [1, 6, 7, 8, 9, 0]
-    else:
-        atomic_num_list = [6, 7, 8, 9, 15, 16, 17, 35, 53, 0]
+    atomic_num_list = atomic_numbers(dataset)
     mols, num_no_correct = [], 0
     for x, a, m in zip(x, adj, mask):
         a = a[m]

@@ -115,6 +115,9 @@ class Sampler:
         # (SamplingMetrics, invalid=...)
         self.nan_graphs = None
         self._batch_nan = None
+        # Dirichlet path samplers: if set, called at every step k with (k, x_t, a_t, p_x1, p_a1, node_mask), the state
+        # G_t at t = k / T and the prediction p(z_1 | G_t) of the current batch (e.g. generate_pairs.py)
+        self.record_hook = None
 
     @torch.no_grad()
     def __call__(self, n_samples, model, method='sid'):
@@ -281,6 +284,8 @@ class Sampler:
         for k in range(self.T):
             p_x1, p_a1 = self.predict_clean_graph(x_t, a_t, node_mask, self.noiser.get_alpha_bar(k / self.T))
             nan |= non_finite(x_t, a_t) | non_finite(p_x1, p_a1)
+            if self.record_hook is not None:
+                self.record_hook(k, x_t, a_t, p_x1, p_a1, node_mask)
             if k == self.T - 1:
                 self._batch_nan = nan
                 x_1 = self.draw_nodes(p_x1, node_mask, last=True) if self.has_node_types else x_t

@@ -385,9 +385,10 @@ class BetaQuantileTable:
         """logit(F^{-1}(u)) from logit(u), for the Beta of the family at t_s."""
         return self._interp(u, self.u, self.logit[family, s])
 
-    def transport(self, logit, s, family=0):
-        """Quantile map from t_s to t_{s+1} in logit space: logit F_{s+1}^{-1}(F_s(x))."""
-        return self.ppf(self.cdf(logit, s, family), s + 1, family).clamp(-LOGIT_MAX, LOGIT_MAX)
+    def transport(self, logit, s, family=0, s_to=None):
+        """Quantile map from t_s to t_{s_to} (default s + 1) in logit space: logit F_{s_to}^{-1}(F_s(x))."""
+        s_to = s + 1 if s_to is None else s_to
+        return self.ppf(self.cdf(logit, s, family), s_to, family).clamp(-LOGIT_MAX, LOGIT_MAX)
 
 
 class DirichletConditionalFlow:
@@ -510,7 +511,7 @@ def _log(x):
     return x.clamp_min(1e-300).log()
 
 
-def quantile_maps(z_t, table, s):
+def quantile_maps(z_t, table, s, s_to=None):
     """
     The per-class maps of the Dirichlet path from t_s to t_{s+1} (the 'cdf_trick' of Dirichlet flow matching).
     Conditional on the clean class i, z_t ~ Dir(b_s + (a_s - b_s) e_i): z_i ~ Beta(a_s, (k - 1) b_s) and the other
@@ -525,6 +526,8 @@ def quantile_maps(z_t, table, s):
     Args:
         z_t: (..., k) points on the simplex. table: BetaQuantileTable for k classes. s: index of t in the sampling
             grid (s + 1 < T).
+        s_to: the maps from t_s to t_{s_to} instead (default s + 1, any index < T): the 1D quantile maps compose, so
+            this is the composition of the single steps from s to s_to.
     Returns:
         (..., k_i, k_j) float64, row i is T_i(z_t).
     """
@@ -534,46 +537,48 @@ def quantile_maps(z_t, table, s):
     for i in range(k):
         others = [j for j in range(k) if j != i]
         rest = z[..., others].sum(-1, keepdim=True)                 # 1 - z_i, summed directly (no cancellation)
-        logit_next = table.transport(_log(z[..., i:i + 1]) - _log(rest), s)   # logit of T_i(z)_i
+        logit_next = table.transport(_log(z[..., i:i + 1]) - _log(rest), s, s_to=s_to)   # logit of T_i(z)_i
         y = z[..., others] / rest.clamp_min(1e-300)
         if table.sticks:
-            y = _stick_map(y, table, s)
+            y = _stick_map(y, table, s, s_to)
         maps[..., i, others] = torch.sigmoid(-logit_next) * y
         maps[..., i, i] = torch.sigmoid(logit_next[..., 0])
     return maps
 
 
-def _stick_map(y, table, s):
+def _stick_map(y, table, s, s_to=None):
     """
     Maps y ~ Dir(b_s, ..., b_s) (..., m) onto Dir(b_{s+1}, ..., b_{s+1}) through its stick-breaking fractions
     v_l = y_l / (y_l + ... + y_m) ~ Beta(b, (m - l) b), independent: each is moved by its quantile map (family m - l of
     the BetaQuantileTable, in logit space: logit v_l = log y_l - log(y_{l+1} + ... + y_m)), the last coordinate takes
-    the rest.
+    the rest. s_to: map onto Dir(b_{s_to}, ...) instead (default s + 1).
     """
     m = y.size(-1)
     suffix = y.flip(-1).cumsum(-1).flip(-1)                          # suffix[l] = y_l + ... + y_m
     out = torch.zeros_like(y)
     rest_next = torch.ones_like(y[..., 0])
     for l in range(m - 1):
-        logit_next = table.transport(_log(y[..., l]) - _log(suffix[..., l + 1]), s, m - 1 - l)
+        logit_next = table.transport(_log(y[..., l]) - _log(suffix[..., l + 1]), s, m - 1 - l, s_to)
         out[..., l] = rest_next * torch.sigmoid(logit_next)
         rest_next = rest_next * torch.sigmoid(-logit_next)
     out[..., m - 1] = rest_next
     return out
 
 
-def quantile_map(z_t, p_z1, table, s):
+def quantile_map(z_t, p_z1, table, s, s_to=None):
     """
     Deterministic step of the Dirichlet path from t_s to t_{s+1}: the per-class maps T_i (quantile_maps) averaged
     over the prediction, z_u = sum_i p(z_1 = i | G_t) T_i(z_t).
 
     Args:
         z_t: (..., k) points on the simplex. p_z1: (..., k) prediction. table: BetaQuantileTable for k classes.
-        s: index of t in the sampling grid (s + 1 < T).
+        s: index of t in the sampling grid (s + 1 < T). s_to: map to t_{s_to} instead (default s + 1).
     Returns:
         (..., k) next points on the simplex, same dtype as z_t.
+    With a one-hot p_z1 = e_i and s = 0, s_to = s', this is the conditional path T_i^{0 -> s'}(z_0): where the
+    deterministic map of the class i takes the noise z_0 at t_{s'} (utils/distill.py, synthetic states).
     """
-    maps = quantile_maps(z_t, table, s)
+    maps = quantile_maps(z_t, table, s, s_to)
     z_u = (p_z1.double().unsqueeze(-1) * maps).sum(-2)
     z_u = z_u / z_u.sum(-1, keepdim=True).clamp_min(1e-300)
     return z_u.to(z_t.dtype)
