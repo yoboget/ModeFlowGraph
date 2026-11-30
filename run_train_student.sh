@@ -21,7 +21,7 @@ STUDENT_INPUT="state"          # state (sees x_0) or sufficient (blind at t = 0)
 EPOCHS="50"
 BATCH_SIZE="256"
 LR="1e-4"
-SYNTHETIC="0."                # fraction of synthetic states (conditional quantile path x_0 -> x_1)
+SYNTHETIC="0.5"                # fraction of synthetic states (conditional quantile path x_0 -> x_1)
 INVALID="drop"                 # drop, keep or correct
 DROP_DUPLICATES="false"
 DATA_WEIGHT="0"                # weight of the denoising loss on the training set

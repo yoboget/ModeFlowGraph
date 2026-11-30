@@ -53,6 +53,8 @@ Arguments (all optional except --data_dir):
     --select_nfe       the number of steps of best_run_<metric>_ema.pt (default 4)
     --eval_every       epochs between evaluations (default 1)
     --n_eval_samples   default log.n_val_samples of the config
+    --baseline_only    only the teacher baseline: n_eval_samples generated graphs x_1 of the last shard, evaluated
+                       like the samples (sampling_ema_teacher/), then stop (it is also computed before training)
     --wandb            on (default), off or no
 """
 import argparse
@@ -99,6 +101,8 @@ def parse_args():
     p.add_argument('--select_nfe', type=int, default=4)
     p.add_argument('--eval_every', type=int, default=1)
     p.add_argument('--n_eval_samples', type=int, default=None)
+    p.add_argument('--baseline_only', action='store_true',
+                   help='only evaluate the teacher graphs (sampling_ema_teacher/) and stop')
     p.add_argument('--log_every', type=int, default=200, help='Steps between the logs of the training loss')
     p.add_argument('--wandb', choices=['no', 'on', 'off'], default='on')
     a = p.parse_args()
@@ -251,6 +255,9 @@ class Student:
         a = self.args
         start = time.time()
         data_iter = None
+        self.teacher_baseline()
+        if a.baseline_only:
+            return
         self.evaluate(epoch=0)
         for epoch in range(1, a.epochs + 1):
             running, n_batches = {'loss': 0., 'distill': 0., 'data': 0.}, 0
@@ -347,6 +354,33 @@ class Student:
         metrics = self.trainer.eval_samples(X, A, mask, mask_adj, step=self.step, ema=True,
                                             invalid=sampler.nan_graphs, log_suffix=f'_nfe{K}')
         print(f'student, {self.args.eval_sampler}, {K} steps: {metrics}', flush=True)
+        return metrics
+
+    @torch.no_grad()
+    def teacher_baseline(self):
+        """
+        The teacher's own graphs, evaluated like the student's samples (n_eval graphs against the validation set),
+        logged as sampling_ema_teacher/: the first n_eval graphs of the last shard as generated (without the
+        selection of --invalid / --drop_duplicates nor the correction; NaN graphs count as invalid). The reference
+        of the student: with exact distillation it reaches these metrics.
+        """
+        i = len(self.data.shards) - 1
+        shard = torch.load(self.data.shards[i])
+        index = torch.arange(min(self.n_eval, len(shard['n_nodes'])))
+        batch = {k: shard[k][index] for k in ('n_nodes', 'x_1', 'a_1', 'nan') if k in shard}
+        del shard
+        node_mask = torch.arange(self.n)[None] < batch['n_nodes'].long()[:, None]
+        triu = torch.triu_indices(self.n, self.n, 1)
+        A = torch.zeros(len(index), self.n, self.n, dtype=torch.long)
+        A[:, triu[0], triu[1]] = batch['a_1'].long()
+        A = A + A.transpose(1, 2)
+        X = batch['x_1'].long() if 'x_1' in batch else node_mask.long()
+        mask_adj = node_mask[:, :, None] & node_mask[:, None, :]
+        X, A, node_mask, mask_adj = (v.to(self.device) for v in (X * node_mask, A * mask_adj, node_mask, mask_adj))
+        invalid = batch['nan'].bool() if 'nan' in batch else None
+        metrics = self.trainer.eval_samples(X, A, node_mask, mask_adj, step=self.step, ema=True, invalid=invalid,
+                                            log_suffix='_teacher')
+        print(f'teacher baseline ({len(index)} generated graphs of {self.data.shards[i]}): {metrics}', flush=True)
         return metrics
 
     def save_last(self, epoch):
