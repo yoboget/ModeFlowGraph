@@ -77,8 +77,9 @@ from utils.noising import BetaQuantileTable, NoiserDirichlet
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--data_dir', required=True, help='generate_pairs.py output directory')
-    p.add_argument('--model_dir', default=None, help='Teacher checkpoint directory (default: that of the pairs)')
+    p.add_argument('--data_dir', default='./distill/qm9_quantile_map_sufficient_cosine_scale3_T128/', help='generate_pairs.py output directory')
+    p.add_argument('--model_dir', default='./checkpoints/qm9/dirichlet_state_small/files',
+                   help='Teacher checkpoint directory (default: that of the pairs)')
     p.add_argument('--init', choices=['teacher', 'scratch'], default='teacher')
     p.add_argument('--student_input', choices=['state', 'sufficient'], default='state',
                    help="Input of the student (default state: with 'sufficient' the model does not see x_0)")
@@ -104,7 +105,7 @@ def parse_args():
     p.add_argument('--baseline_only', action='store_true',
                    help='only evaluate the teacher graphs (sampling_ema_teacher/) and stop')
     p.add_argument('--log_every', type=int, default=200, help='Steps between the logs of the training loss')
-    p.add_argument('--wandb', choices=['no', 'on', 'off'], default='on')
+    p.add_argument('--wandb', choices=['no', 'on', 'off'], default='no')
     a = p.parse_args()
     assert 0. <= a.synthetic <= 1., a.synthetic
     if a.select_nfe not in a.eval_nfe:
