@@ -10,7 +10,7 @@ training:
 
 model:
   architecture: 'GPS'
-  nhf: 128
+  nhf: 256
   edge_node_ratio: 2
   n_layers: 5
   mlp_n_layers: 3
