@@ -12,15 +12,23 @@ training set (as main.py's training) is added with this weight. The student has 
 noising (scale, schedule) of the teacher, the input 'state' by default (--student_input), and starts from its weights
 (--init teacher) or from scratch.
 
-Evaluation, every eval_every epochs and before training: sampling with the quantile map (argmax at the last step) with
-each number of steps of eval_nfe, n_eval_samples graphs against the validation set (as during main.py's training:
-no NSPDK), logged as sampling_ema_nfe<K>/; and on the held-out pairs (val_graphs, EMA model): the losses on the
+Evaluation, every eval_every epochs and before training: sampling with eval_sampler and each number of steps of
+eval_nfe, n_eval_samples graphs against the validation set (as during main.py's training: no NSPDK), logged as
+sampling_ema_nfe<K>/. eval_sampler (one per run, the checkpoints are selected with it):
+    quantile_map  the deterministic transport (argmax at the last step): with an exact student, every K gives the
+                  teacher's graph of x_0;
+    sid           multistep consistency sampling: predict x_1 (a draw from the prediction, the argmax at the last step)
+                  and noise it again with fresh noise to the next time. The fresh state is on another graph's path, but
+                  it is a sample of the path's marginal p_t, on which the student is trained, so each step gives a
+                  sample; the last prediction, from close to the data, is the most accurate.
+And on the held-out pairs (val_graphs, EMA model): the losses on the
 teacher's states and on synthetic states, and the fraction of graphs whose prediction (argmax) is exactly x_1, from x_0
 (t = 0, i.e. the one-step map) and over the stored states.
 
 Checkpoints (EMA model, in the wandb run directory or ./checkpoints/<date> without wandb): best_run_<metric>_nfe<K>
 _ema.pt for every K of eval_nfe (metric fcd for molecules, avg otherwise), best_run_<metric>_ema.pt for K = select_nfe
-(the file main.py --work_type sample --denoiser_dir <dir> loads, with --nfe K), and last.pt. They carry the
+(the file main.py --work_type sample --denoiser_dir <dir> loads, with --nfe K and sampling.id = eval_sampler), and
+last.pt. They carry the
 teacher's training metadata, so they load like the teacher's checkpoints.
 
 Arguments (all optional except --data_dir):
@@ -40,7 +48,8 @@ Arguments (all optional except --data_dir):
     --drop_duplicates  leave out the graphs with the SMILES of an earlier graph
     --val_graphs       held-out pairs (default 1000, from the last shard)
     --data_weight      weight of the denoising loss on the training set (default 0)
-    --eval_nfe         numbers of quantile map steps of the evaluation (default 1 2 4 8)
+    --eval_sampler     quantile_map (default) or sid
+    --eval_nfe         numbers of sampling steps of the evaluation (default 1 2 4 8)
     --select_nfe       the number of steps of best_run_<metric>_ema.pt (default 4)
     --eval_every       epochs between evaluations (default 1)
     --n_eval_samples   default log.n_val_samples of the config
@@ -84,6 +93,8 @@ def parse_args():
     p.add_argument('--drop_duplicates', action='store_true')
     p.add_argument('--val_graphs', type=int, default=1000)
     p.add_argument('--data_weight', type=float, default=0., help='Weight of the denoising loss on the training set')
+    p.add_argument('--eval_sampler', choices=['quantile_map', 'sid'], default='quantile_map',
+                   help='Sampler of the evaluation (and of the checkpoint selection)')
     p.add_argument('--eval_nfe', type=int, nargs='+', default=[1, 2, 4, 8])
     p.add_argument('--select_nfe', type=int, default=4)
     p.add_argument('--eval_every', type=int, default=1)
@@ -139,7 +150,7 @@ class Student:
         model_dir = args.model_dir or st.get('model_dir') or st.get('denoiser_dir')
         student_input = args.student_input or st['input']
         self.config = model_config(self.dataset, model_dir, student_input, st['dirichlet_scale'], st['schedule'],
-                                   T=st['T'], sampler='quantile_map', greedy_last_step=True)
+                                   T=st['T'], sampler=args.eval_sampler, greedy_last_step=True)
         self.config.sampling.fast_eval = True               # evaluation as during training (validation set)
         if student_input != st['input']:
             self.config.model.time_input = False
@@ -327,15 +338,15 @@ class Student:
         return {k: v / n for k, v in sums.items()}
 
     def sample(self, K):
-        """n_eval graphs with K quantile map steps (EMA model), evaluated against the validation set."""
+        """n_eval graphs with K steps of eval_sampler (EMA model), evaluated against the validation set."""
         sampler = self.trainer.sampler
         sampler.noiser = NoiserDirichlet(K, scale=self.scale, schedule=self.schedule)
         sampler.T = K
         sampler.node_table = sampler.edge_table = None       # rebuilt for this grid
-        X, A, mask, mask_adj = sampler(self.n_eval, self.ema, method='quantile_map')
+        X, A, mask, mask_adj = sampler(self.n_eval, self.ema, method=self.args.eval_sampler)
         metrics = self.trainer.eval_samples(X, A, mask, mask_adj, step=self.step, ema=True,
                                             invalid=sampler.nan_graphs, log_suffix=f'_nfe{K}')
-        print(f'student, {K} steps: {metrics}', flush=True)
+        print(f'student, {self.args.eval_sampler}, {K} steps: {metrics}', flush=True)
         return metrics
 
     def save_last(self, epoch):
@@ -347,7 +358,7 @@ class Student:
 def main():
     args = parse_args()
     torch.manual_seed(args.seed)
-    name = f'student_{os.path.basename(os.path.normpath(args.data_dir))}_{args.init}'
+    name = f'student_{os.path.basename(os.path.normpath(args.data_dir))}_{args.init}_{args.eval_sampler}'
     wandb.init(project='ModeFlowGraph_distill', config=vars(args), name=name,
                mode={'no': 'disabled', 'on': 'online', 'off': 'offline'}[args.wandb])
     student = Student(args)
