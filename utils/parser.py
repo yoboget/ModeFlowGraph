@@ -23,7 +23,7 @@ def parse_args():
 
     parser.add_argument(
         "--denoiser_dir", type=str,
-        default='/checkpoints/zinc/dirichlet4_sparse_feat-tp6weweb/files/', help="Path to the model directory"
+        default='./checkpoints/zinc/dirichlet4_sparse_feat-tp6weweb/files/', help="Path to the model directory"
     )
 
     parser.add_argument(
