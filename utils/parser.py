@@ -23,7 +23,7 @@ def parse_args():
 
     parser.add_argument(
         "--denoiser_dir", type=str,
-        default=None, help="Path to the model directory"
+        default='/checkpoints/zinc/dirichlet4_sparse_feat-tp6weweb/files/', help="Path to the model directory"
     )
 
     parser.add_argument(
@@ -73,7 +73,7 @@ def parse_args():
 
     parser.add_argument(
         "--nfe", type=int, nargs='+',
-        default=[128], help="Numbers of sampling steps T (NFE) to sample with, e.g. --nfe 32 64 128 (work_type sample "
+        default=[32, 64, 128, 512], help="Numbers of sampling steps T (NFE) to sample with, e.g. --nfe 32 64 128 (work_type sample "
                            "and sample_tuned_sweep.py). Default: model.T of the config"
     )
 
@@ -106,7 +106,7 @@ def parse_args():
 
     parser.add_argument(
         "--fast_eval", action=argparse.BooleanOptionalAction,
-        default=True, help="work_type sample: evaluate as during training, i.e. log.n_val_samples graphs against the "
+        default=False, help="work_type sample: evaluate as during training, i.e. log.n_val_samples graphs against the "
                             "validation set, without NSPDK and PGD"
     )
 
