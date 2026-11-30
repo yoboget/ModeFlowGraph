@@ -5,7 +5,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task 1
 #SBATCH --mem=32000
-#SBATCH --partition shared-gpu,public-gpu
+#SBATCH --partition shared-gpu,public-gpu,private-kalousis-gpu,private-cui-gpu
 
 #SBATCH --time 12:00:00
 
