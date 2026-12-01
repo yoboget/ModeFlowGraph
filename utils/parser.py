@@ -12,7 +12,7 @@ def parse_args():
 
     parser.add_argument(
         "--work_type", type=str,
-        default='train', help="Options: train, sample, or train_vs_test (metrics of n_samples_generation "
+        default='sample', help="Options: train, sample, or train_vs_test (metrics of n_samples_generation "
                               "training graphs against as many test graphs)"
     )
 
@@ -23,8 +23,9 @@ def parse_args():
 
     parser.add_argument(
         "--denoiser_dir", type=str,
-        default=None, help="Path to the model directory"
-    )
+        default='./checkpoints/qm9/dirichlet_sufficient_small-nu0v78a0/files',
+        help="Path to the model directory"
+    ) #'./checkpoints///files'
 
     parser.add_argument(
         "--num_modes", type=int,
@@ -119,19 +120,27 @@ def parse_args():
 
     parser.add_argument(
         "--sampler", type=str, choices=['sid', 'dif', 'dfm', 'quantile_map', 'tuned', 'vector_field', 'star_map'],
-        default='star_map', help="Sampling method (default: sampling.id of the config)"
+        default='quantile_map', help="Sampling method (default: sampling.id of the config)"
     )
 
     parser.add_argument(
         "--dirichlet_scale", type=float,
-        default=1, help="prior 'dirichlet': scale of the schedule, alpha(t) = -scale log(1 - t) ('cosine') or "
+        default=3, help="prior 'dirichlet': scale of the schedule, alpha(t) = -scale log(1 - t) ('cosine') or "
                          "scale t ('linear') in z_t ~ Dir(1 + alpha(t) z_1), the exponent in "
                          "alpha(t) = 1 - (1 - t)^scale ('sparse')"
     )
 
     parser.add_argument(
+        "--clock_concentration", type=float,
+        default=3, help="prior 'dirichlet', schedules cosine / linear: concentration c >= 1 of the Beta clock, "
+                           "z_t = rho z_1 + (1 - rho) z_0 with z_0 ~ Dir(1) and rho ~ Beta(c alpha(t), c k). 1: the "
+                           "Dirichlet path; larger: rho closer to its mean, towards the linear path (samplers sid "
+                           "and quantile_map). Default: model.clock_concentration of the config, otherwise 1"
+    )
+
+    parser.add_argument(
         "--input", type=str, choices=['state', 'sufficient'],
-        default='state', help="Denoiser input: the noisy 'state' with the noise level, or the 'sufficient' statistics "
+        default='sufficient', help="Denoiser input: the noisy 'state' with the noise level, or the 'sufficient' statistics "
                               "phi(z_t, t)_b ∝ q(z_t | z_1 = b) of each node / edge, the same for every noising process "
                               "(see utils/model_input.py)"
     )
@@ -153,7 +162,7 @@ def parse_args():
 
     parser.add_argument(
         "--schedule_c", type=float,
-        default=2, help="Exponent c of the cosine schedule alpha_bar(t) = cos(pi (1 - t) / 2)^c (2: standard cosine)"
+        default=0.5, help="Exponent c of the cosine schedule alpha_bar(t) = cos(pi (1 - t) / 2)^c (2: standard cosine)"
     )
 
     parser.add_argument(

@@ -11,7 +11,8 @@ The script has its own arguments (it does not use utils/parser.py). The teacher:
     --dataset          default qm9 (config/<dataset>.yaml)
     --model_dir        directory of the teacher's checkpoint (required), best_run_fcd_ema.pt (molecules) or
                        best_run_avg_ema.pt
-    --input            state or sufficient. --dirichlet_scale, --schedule: default those of the training, read from the
+    --input            state or sufficient. --dirichlet_scale, --schedule, --clock_concentration (Beta clock):
+                       default those of the training, read from the
                        checkpoint (they must match it, except the scale and the schedule with input sufficient and no
                        time input). The other settings of the training (time input, number of modes, training method,
                        schedule_c) are always those of the checkpoint
@@ -87,6 +88,8 @@ def parse_pair_args():
     parser.add_argument('--dirichlet_scale', type=float, default=None, help='Default: that of the checkpoint')
     parser.add_argument('--schedule', choices=['cosine', 'linear', 'sparse'], default=None,
                         help='Default: that of the checkpoint')
+    parser.add_argument('--clock_concentration', type=float, default=None,
+                        help='Beta clock concentration c (1: the Dirichlet path). Default: that of the checkpoint')
     parser.add_argument('--nfe', type=int, default=128, help="Teacher's number of sampling steps T")
     parser.add_argument('--eta', type=float, default=0., help="Sampler 'tuned' (0: deterministic)")
     parser.add_argument('--lambd', type=float, default=-1., help="Sampler 'tuned' (< 0: lambda = infinity)")
@@ -197,7 +200,7 @@ def main():
     pair = parse_pair_args()
     config = model_config(pair.dataset, pair.model_dir, pair.input, pair.dirichlet_scale, pair.schedule, pair.nfe,
                           pair.sampler, not pair.sample_last, pair.hyp_selection, pair.temperature, pair.lambd,
-                          pair.eta, pair.vf_precision)
+                          pair.eta, pair.vf_precision, pair.clock_concentration)
     if config.model.prior != 'dirichlet':
         raise ValueError(f"The pairs need a Dirichlet path sampler, i.e. the 'dirichlet' prior: the config of "
                          f"{pair.dataset} has '{config.model.prior}'")
@@ -211,9 +214,10 @@ def main():
     steps = stored_steps(T, pair.n_steps)
     molecules = pair.dataset in MOLECULES
 
+    clock = f'_clock{config.model.clock_concentration:g}' if config.model.clock_concentration != 1 else ''
     out_dir = pair.out_dir or os.path.join(
         'distill', f'{pair.dataset}_{pair.sampler}_{config.model.input}_{schedule}_'
-                   f'scale{config.model.dirichlet_scale:g}_T{T}')
+                   f'scale{config.model.dirichlet_scale:g}{clock}_T{T}')
     os.makedirs(out_dir, exist_ok=True)
     settings = {'dataset': pair.dataset, 'model_dir': pair.model_dir, 'sampler': pair.sampler, 'T': T,
                 'steps': steps, 'input': config.model.input, 'time_input': bool(config.model.time_input),
@@ -221,6 +225,8 @@ def main():
                 'greedy_last_step': not pair.sample_last, 'eta': config.sampling.eta, 'lambd': config.sampling.lambd,
                 'temperature': config.sampling.temperature, 'state_dtype': pair.state_dtype,
                 'shard_size': pair.shard_size, 'seed': pair.seed}
+    if config.model.clock_concentration != 1:     # only then: settings of earlier pairs stay comparable
+        settings['clock_concentration'] = config.model.clock_concentration
     meta_path = os.path.join(out_dir, 'meta.json')
     if os.path.isfile(meta_path):
         with open(meta_path) as f:

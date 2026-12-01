@@ -135,11 +135,12 @@ def sample_training_graphs(train_set, n, max_num_nodes):
 
 def results_path(config, root='sweeps'):
     """JSON file of the sampling results (read by misc/plots.py), same format as sample_tuned_sweep.py:
-    <root>/<sampler>_<dataset>_<schedule>_scale<dirichlet_scale>.json (prior 'dirichlet'), ..._c<schedule_c>.json
-    otherwise, e.g. sweeps/quantile_map_qm9_cosine_scale3.json; prior 'star': star_<sampler>_..._scale<scale>.json."""
+    <root>/<sampler>_<dataset>_<schedule>_scale<dirichlet_scale>.json (prior 'dirichlet', with _clock<c> for the Beta
+    clock), ..._c<schedule_c>.json otherwise, e.g. sweeps/quantile_map_qm9_cosine_scale3.json; prior 'star':
+    star_<sampler>_..._scale<scale>.json."""
     schedule = config.model.get('schedule', 'cosine')
     if config.model.prior in ('dirichlet', 'star'):
-        param = f'scale{config.model.dirichlet_scale:g}'
+        param = f'scale{config.model.dirichlet_scale:g}' + clock_suffix(config)
     else:
         param = f'c{config.model.schedule_c:g}'
     prefix = 'star_' if config.model.prior == 'star' else ''
@@ -202,10 +203,16 @@ def run_name(config):
     if config.model.get('schedule', 'cosine') != 'cosine':
         name = f"{name}_{config.model.schedule}"
     if config.model.prior in ('dirichlet', 'star'):
-        return f'{name}_scale{config.model.dirichlet_scale:g}'
+        return f'{name}_scale{config.model.dirichlet_scale:g}' + clock_suffix(config)
     if config.model.get('schedule', 'cosine') == 'linear':
         return name
     return f'{name}_c{config.model.schedule_c:g}'
+
+
+def clock_suffix(config):
+    """_clock<c> for the Beta clock (prior 'dirichlet', clock_concentration c != 1), '' otherwise."""
+    c = float(config.model.get('clock_concentration', 1.))
+    return f'_clock{c:g}' if config.model.prior == 'dirichlet' and c != 1 else ''
 
 
 def update_config(config, dataset, work_type, args):
@@ -218,6 +225,8 @@ def update_config(config, dataset, work_type, args):
     config.model.schedule = args.schedule
     config.model.schedule_c = args.schedule_c
     config.model.dirichlet_scale = args.dirichlet_scale
+    if getattr(args, 'clock_concentration', None) is not None:
+        config.model.clock_concentration = args.clock_concentration
     if getattr(args, 'prior', None):
         config.model.prior = args.prior
     if getattr(args, 'sampler', None):

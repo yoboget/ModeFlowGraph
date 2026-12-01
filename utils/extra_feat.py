@@ -80,8 +80,10 @@ class ExtraFeatures:
         bs, n, _ = A.shape
 
         degree = torch.zeros(bs, n, n, device=A.device)
-        to_fill = 1 / (A.sum(dim=-1).float())
-        to_fill[A.sum(dim=-1).float() == 0] = 0
+        # Nodes of degree < 1e-15 (soft adjacency: almost surely isolated) are treated as isolated: 1 / d would
+        # overflow float32 for subnormal d (inf * 0 = NaN in the features)
+        deg = A.sum(dim=-1).float()
+        to_fill = torch.where(deg > 1e-15, 1 / deg.clamp_min(1e-15), torch.zeros_like(deg))
         degree = torch.diagonal_scatter(degree, to_fill, dim1=1, dim2=2)
         A = degree @ A
 

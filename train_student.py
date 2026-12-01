@@ -155,7 +155,8 @@ class Student:
         model_dir = args.model_dir or st.get('model_dir') or st.get('denoiser_dir')
         student_input = args.student_input or st['input']
         self.config = model_config(self.dataset, model_dir, student_input, st['dirichlet_scale'], st['schedule'],
-                                   T=st['T'], sampler=args.eval_sampler, greedy_last_step=True)
+                                   T=st['T'], sampler=args.eval_sampler, greedy_last_step=True,
+                                   clock_concentration=st.get('clock_concentration', 1.))
         self.config.sampling.fast_eval = True               # evaluation as during training (validation set)
         if student_input != st['input']:
             self.config.model.time_input = False
@@ -177,10 +178,12 @@ class Student:
         self.opt = torch.optim.AdamW(self.model.parameters(), lr=args.lr, amsgrad=True, weight_decay=1e-11)
         self.n = tr.max_num_nodes
         self.scale, self.schedule = self.config.model.dirichlet_scale, self.config.model.schedule
+        self.clock = self.config.model.clock_concentration
 
         # quantile tables of the synthetic states (time grid synthetic_T)
         self.synthetic_T = args.synthetic_T or st['T']
-        noiser = NoiserDirichlet(self.synthetic_T, scale=self.scale, schedule=self.schedule)
+        noiser = NoiserDirichlet(self.synthetic_T, scale=self.scale, schedule=self.schedule,
+                                 clock_concentration=self.clock)
         first = torch.load(self.data.shards[0])
         self.has_node_types = 'x_t' in first
         self.n_edge_types = first['a_t'].size(-1)
@@ -348,7 +351,7 @@ class Student:
     def sample(self, K):
         """n_eval graphs with K steps of eval_sampler (EMA model), evaluated against the validation set."""
         sampler = self.trainer.sampler
-        sampler.noiser = NoiserDirichlet(K, scale=self.scale, schedule=self.schedule)
+        sampler.noiser = NoiserDirichlet(K, scale=self.scale, schedule=self.schedule, clock_concentration=self.clock)
         sampler.T = K
         sampler.node_table = sampler.edge_table = None       # rebuilt for this grid
         X, A, mask, mask_adj = sampler(self.n_eval, self.ema, method=self.args.eval_sampler)

@@ -67,7 +67,8 @@ class Trainer:
         node_marginals, edge_marginals = get_distribution(self.loaders['train'], config.dataset)
         if self.prior == 'dirichlet':
             self.noiser = NoiserDirichlet(config.model.T, scale=config.model.get('dirichlet_scale', 3.),
-                                           schedule=config.model.get('schedule', 'cosine'))
+                                           schedule=config.model.get('schedule', 'cosine'),
+                                           clock_concentration=config.model.get('clock_concentration', 1.))
         elif self.prior == 'star':
             # dirichlet_scale is the scale of mu(t) (see utils/star.py)
             self.noiser = NoiserStar(config.model.T, scale=config.model.get('dirichlet_scale', 1.),

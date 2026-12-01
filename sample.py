@@ -40,6 +40,8 @@ With the 'dirichlet' prior (NoiserDirichlet), G_t is a point on the simplex for 
              steps of the marginal vector field sum_i p(z_1 = i | G_t) C(z_i, a) (e_i - z) in the concentration
              a = 1 + alpha(t), with the same numerics as the original (finite difference of tabulated Beta CDFs for
              the C factor, NaNs set to 0, no projection onto the simplex). Not for the schedule 'sparse'.
+With the Beta clock (clock_concentration c != 1, utils/noising.py), only 'sid' and 'quantile_map': T_i maps the law
+of z_i = rho + (1 - rho) V at t onto the one at u (numerical quantile tables), the other coordinates are kept.
 
 With the 'star' prior (utils.star.NoiserStar), each element is a point of the segments from the barycenter of the
 simplex to its vertices (at most two distinct coordinates). Two samplers:
@@ -141,15 +143,18 @@ class Sampler:
                     'vector_field': self.sample_vector_field, 'star_map': self.sample_star_map}
         if method not in samplers:
             raise NotImplementedError(f'Sampling method {method} not implemented. Available: {list(samplers)}')
-        if self.dirichlet:
+        if self.dirichlet and getattr(self.noiser, 'beta_clock', False):
+            available = ('sid', 'quantile_map')
+        elif self.dirichlet:
             available = ('sid', 'quantile_map', 'tuned', 'vector_field')
         elif self.star:
             available = ('sid', 'star_map')
         else:
             available = ('sid', 'dif', 'dfm')
         if method not in available:
+            clock = ' (Beta clock)' if self.dirichlet and getattr(self.noiser, 'beta_clock', False) else ''
             raise NotImplementedError(f"Sampling method {method} is not available with the '{self.noiser.prior}' "
-                                      f"prior. Available: {available}")
+                                      f"prior{clock}. Available: {available}")
 
         was_training = model.training
         model.eval()

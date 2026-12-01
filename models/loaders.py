@@ -66,11 +66,12 @@ def checkpoint_meta(config):
     return {'prior': m.prior, 'input': m.get('input', 'state'), 'time_input': bool(m.get('time_input', False)),
             'num_modes': m.get('num_modes', 1), 'training_method': m.get('training_method', 'denoiser'),
             'schedule': m.get('schedule', 'cosine'), 'schedule_c': m.get('schedule_c', 2.),
-            'dirichlet_scale': m.get('dirichlet_scale', 3.)}
+            'dirichlet_scale': m.get('dirichlet_scale', 3.),
+            'clock_concentration': float(m.get('clock_concentration', 1.))}
 
 
 # Value of a key missing from the metadata of older checkpoints
-META_DEFAULTS = {'schedule': 'cosine'}
+META_DEFAULTS = {'schedule': 'cosine', 'clock_concentration': 1.}
 
 
 def compatibility_keys(meta):
@@ -78,14 +79,16 @@ def compatibility_keys(meta):
     What a checkpoint must share with the configuration to be sampled. With input 'sufficient' and no time input,
     the denoiser does not depend on the noising process. Otherwise it gets the noise level as input: the prior must
     match, and for 'dirichlet' the scale and the schedule too (the input t means alpha(t) = -scale log(1 - t) or
-    scale t). For 'marginal', the input is alpha_bar itself, so the schedule only changes the sampling grid and may
-    differ.
+    scale t), and the clock concentration of the Beta clock. For 'marginal', the input is alpha_bar itself, so the
+    schedule only changes the sampling grid and may differ.
     """
     keys = ['input', 'time_input', 'num_modes', 'training_method']
     if meta['input'] == 'state' or meta['time_input']:
         keys.append('prior')
         if meta['prior'] in ('dirichlet', 'star'):
             keys += ['dirichlet_scale', 'schedule']
+        if meta['prior'] == 'dirichlet':
+            keys.append('clock_concentration')
     return keys
 
 

@@ -19,10 +19,17 @@ alpha(t) = scale t ('linear', as in Dirichlet flow matching with alpha_max = 1 +
 simplex at t = 0 and concentrates on the vertex z_1 as t -> 1. The schedule 'sparse' (dirichlet only) is another path,
 z_t ~ Dir(alpha(t) z_1 + (1 - alpha(t)) 1) with alpha(t) = 1 - (1 - t)^scale: the concentration of the other classes
 goes from 1 to 0, and z_t reaches the vertex z_1 exactly at t = 1.
+
+Beta clock (clock_concentration c > 1, schedules 'cosine' / 'linear'): Dir(1 + alpha e_i) is exactly the linear
+interpolation z_t = rho e_i + (1 - rho) z_0, z_0 ~ Dir(1), with a random time rho ~ Beta(alpha, k) independent of z_0
+(normalized Gamma variables). The Beta clock path draws rho ~ Beta(c alpha(t), c k) instead: the same mean
+E[rho] = alpha / (alpha + k) as the Dirichlet path, with a spread shrinking with c. c = 1 is the Dirichlet path,
+c -> infinity the linear path z_t = E[rho] e_i + (1 - E[rho]) z_0, whose conditional laws have the supports
+{z_i >= E[rho]} (out of support regions, discontinuities); any finite c keeps a smooth density on the whole simplex.
 """
 import os.path
 import numpy as np
-from scipy.special import betainc, betaincinv
+from scipy.special import betainc, betaincinv, betaln, hyp2f1
 from scipy.special import beta as beta_function
 import torch
 import torch.nn.functional as F
@@ -187,24 +194,55 @@ class NoiserDirichlet:
     'cosine' / 'linear', a = 1, b = 1 - alpha for 'sparse'. log q(z_t | z_1 = i) = (a - b) log z_i + const, with
     a - b = alpha(t) (get_concentration) in both cases.
 
+    Beta clock (clock_concentration c != 1, see the module docstring): z_t | z_1 = i is z_t = rho e_i + (1 - rho) z_0
+    with z_0 ~ Dir(1) and rho ~ Beta(c alpha(t), c k) (get_clock_params). Given rho, z_t is uniform on {z_i >= rho}, so
+        q(z_t | z_1 = i) ∝ int_0^{z_i} rho^(a - 1) (1 - rho)^(beta - 1) d rho = B(z_i; a, beta),
+    a = c alpha(t), beta = c k - k + 1 >= 1: the incomplete Beta function of z_i, smooth and positive on the simplex.
+    log_likelihood = a log z_i + log J(z_i; a, beta) (ClockLikelihoodTable), and the quantile map transports the law of
+    z_i = rho + (1 - rho) V, V ~ Beta(1, k - 1), tabulated numerically (BetaQuantileTable); the other coordinates,
+    renormalized, are Dir(1) and independent of z_i as for c = 1.
+
     Same interface as NoiserDense. The noise level passed around (get_alpha_bar) is t itself, and the denoiser gets
     (t, 1 - t) as two extra node features (model input 'state'). Both parametrizations ('denoiser', 'cavity') are
-    supported; the samplers are 'sid' and 'quantile_map'.
+    supported; the samplers are 'sid' and 'quantile_map' (and 'tuned', 'vector_field' for c = 1).
     """
 
-    def __init__(self, timesteps, scale=3., schedule='cosine'):
+    def __init__(self, timesteps, scale=3., schedule='cosine', clock_concentration=1.):
         """
         Args:
             timesteps: number of sampling steps T, on the uniform grid t = 0, 1 / T, ..., 1.
             scale: alpha(t) = -scale log(1 - t) ('cosine'), scale t ('linear') or 1 - (1 - t)^scale ('sparse').
             schedule: 'cosine', 'linear' or 'sparse'.
+            clock_concentration: c >= 1 of the Beta clock rho ~ Beta(c alpha(t), c k), 1: the Dirichlet path.
+                Schedules 'cosine' / 'linear' only.
         """
         if schedule not in SCHEDULES:
             raise NotImplementedError(f'Unknown schedule {schedule}. Available: {SCHEDULES}')
+        clock_concentration = float(clock_concentration)
+        if clock_concentration < 1:
+            raise ValueError(f'clock_concentration must be >= 1, got {clock_concentration}')
+        if clock_concentration != 1 and schedule == 'sparse':
+            raise NotImplementedError("The Beta clock (clock_concentration != 1) needs the schedule 'cosine' or "
+                                      "'linear'")
         self.T = timesteps
         self.prior = 'dirichlet'
         self.scale = scale
         self.schedule = schedule
+        self.clock_concentration = clock_concentration
+        self._clock_tables = {}     # (k, device) -> ClockLikelihoodTable, built on the first log_likelihood call
+
+    @property
+    def beta_clock(self):
+        """True for the Beta clock path (clock_concentration != 1), False for the Dirichlet path."""
+        return self.clock_concentration != 1
+
+    def get_clock_params(self, t, k):
+        """Beta clock: (a, b) of rho ~ Beta(a, b), a = c alpha(t), b = c k (c = clock_concentration). t: tensor."""
+        return self.clock_concentration * self.get_concentration(t), self.clock_concentration * k
+
+    def max_concentration(self):
+        """alpha at the largest t of the training (t ~ U(0, 1) in float32: 1 - t >= 2^-24) and of the samplers."""
+        return float(self.get_concentration(torch.tensor(1. - 2. ** -24, dtype=torch.float64)))
 
     def get_alpha_bar(self, t):
         """Noise level of the Dirichlet path: t itself (t = 0: uniform on the simplex, t = 1: data)."""
@@ -253,8 +291,13 @@ class NoiserDirichlet:
         """
         bs, n = node_mask.shape
         t = torch.as_tensor(t, dtype=torch.float, device=a.device).expand(bs)
-        conc_true, conc_other = self.get_dirichlet_params(t)
         adj_mask = get_edge_mask(node_mask)
+        if self.beta_clock:
+            if x.size(-1) > 1:
+                x = self._sample_clock(x, t) * node_mask.unsqueeze(-1)
+            a = symmetrize_upper(self._sample_clock(a, t)) * adj_mask.unsqueeze(-1)
+            return x, a, (None, None)
+        conc_true, conc_other = self.get_dirichlet_params(t)
 
         if x.size(-1) > 1:
             x = Dirichlet(self._concentrations(x, conc_true, conc_other)).sample() * node_mask.unsqueeze(-1)
@@ -262,6 +305,20 @@ class NoiserDirichlet:
         a = Dirichlet(self._concentrations(a, conc_true, conc_other)).sample()
         a = symmetrize_upper(a) * adj_mask.unsqueeze(-1)
         return x, a, (None, None)
+
+    def _sample_clock(self, z1, t):
+        """
+        Beta clock: z_t = rho e_i + (1 - rho) z_0 for one-hot z_1 = e_i (bs, ..., k), t: (bs,). With H ~ Gamma(a),
+        S ~ Gamma(b) and z_0 ~ Dir(1) independent, rho = H / (H + S) ~ Beta(a, b), and z_t = (H e_i + S z_0) / (H + S)
+        keeps the coordinates close to 0 or 1 accurate. Padding rows (z_1 = 0) are not on the simplex (masked after).
+        """
+        k = z1.size(-1)
+        a, b = self.get_clock_params(t, k)
+        a = a.clamp_min(1e-20).view((-1,) + (1,) * (z1.ndim - 2)).expand(z1.shape[:-1])
+        h = Gamma(a, torch.ones_like(a)).sample().unsqueeze(-1)
+        s = Gamma(torch.full_like(a, b), torch.ones_like(a)).sample().unsqueeze(-1)
+        z0 = Dirichlet(torch.ones_like(z1)).sample()
+        return (h * z1 + s * z0) / (h + s)
 
     @staticmethod
     def _concentrations(z1, conc_true, conc_other):
@@ -289,9 +346,27 @@ class NoiserDirichlet:
         log q(z_t | z_1 = b) for every class b, up to a constant in b. The normalizer of Dir(b(t) + alpha(t) e_b) does
         not depend on b, so this is alpha(t) log z_{t,b} (get_concentration). z_t: (bs, ..., k) on the simplex, t: scalar or (bs,).
         Padding elements (z_t = 0) get the same value for every class.
+        Beta clock: a log z_{t,b} + log J(z_{t,b}; a, beta) = log B(z_{t,b}; a, beta) + const (ClockLikelihoodTable),
+        a = c alpha(t), with 1 - z_{t,b} computed as the sum of the other coordinates.
         """
         alpha = self.get_concentration(expand_noise_level(t, z_t))
-        return alpha * z_t.clamp_min(1e-30).log()
+        if not self.beta_clock:
+            return alpha * z_t.clamp_min(1e-30).log()
+        k = z_t.size(-1)
+        table = self.clock_table(k, z_t.device)
+        z = z_t.float()
+        log_x = z.clamp_min(1e-30).log()
+        log_1mx = (z.sum(-1, keepdim=True) - z).clamp_min(1e-30).log()
+        a = (self.clock_concentration * alpha.float()).expand_as(z)
+        return (a * log_x + table(a, log_x - log_1mx)).to(z_t.dtype)
+
+    def clock_table(self, k, device):
+        """ClockLikelihoodTable of the k-class elements (Beta clock), built once per (k, device)."""
+        key = (k, str(device))
+        if key not in self._clock_tables:
+            c = self.clock_concentration
+            self._clock_tables[key] = ClockLikelihoodTable(c * k - k + 1, c * self.max_concentration(), device=device)
+        return self._clock_tables[key]
 
     def convert_parametrization(self, logits, z_t, t, kind, source, target):
         """Denoiser <-> cavity, see NoiserDense.convert_parametrization (z_t on the simplex, t the noise level)."""
@@ -333,6 +408,89 @@ def beta_logit_quantiles(p, q, v):
     return np.maximum.accumulate(np.clip(logit, -LOGIT_MAX, LOGIT_MAX))
 
 
+def log_clock_ratio(log_x, log_1mx, a, beta):
+    """
+    log J(x; a, beta) = log B(x; a, beta) - a log x + log a = log E[(1 - x U)^(beta - 1)], U ~ Beta(a, 1), with
+    B(x; a, beta) = int_0^x r^(a - 1) (1 - r)^(beta - 1) dr the incomplete Beta function (Beta clock likelihood, see
+    NoiserDirichlet). Between (beta - 1) log(1 - x) and 0, smooth in (a, x). float64 numpy, x given by log x and
+    log(1 - x) (renormalized). Accurate in both tails: betainc where its regularized value is > 1e-250, otherwise
+    B(x; a, beta) = x^a (1 - x)^beta / a 2F1(a + beta, 1; a + 1; x) (x below the bulk of Beta(a, beta)).
+    """
+    norm = np.logaddexp(log_x, log_1mx)
+    log_x, log_1mx, a = np.broadcast_arrays(log_x - norm, log_1mx - norm, np.asarray(a, dtype=np.float64))
+    x = np.clip(np.exp(log_x), 0., 1.)
+    with np.errstate(divide='ignore', under='ignore', over='ignore', invalid='ignore'):
+        reg = betainc(a, beta, x)
+        upper = np.log(reg) + betaln(a, beta) - a * log_x + np.log(a)
+        lower = beta * log_1mx + np.log(hyp2f1(a + beta, 1., a + 1., x))
+    out = np.where(reg > 1e-250, upper, lower)
+    assert np.isfinite(out).all(), f'log_clock_ratio: non-finite values (a in [{a.min()}, {a.max()}], beta {beta})'
+    return out
+
+
+class ClockLikelihoodTable:
+    """
+    log J(x; a, beta) (log_clock_ratio) of the Beta clock on a uniform grid of (log a, logit x), bilinear interpolation
+    in torch (on the device of the noisy states). a is clamped to [a_min, a_max] (a_max: the largest a of the path; at
+    a_min, J ~ 1), logit x to [-logit_max, logit_max] (beyond, log J is constant to < 1e-20: 0 below, its limit
+    log(a B(a, beta)) above).
+    """
+
+    def __init__(self, beta, a_max, a_min=1e-6, n_a=257, n_logit=2049, logit_max=60., device='cpu'):
+        self.log_a0 = float(np.log(a_min))
+        self.d_log_a = (float(np.log(max(a_max, 2 * a_min))) - self.log_a0) / (n_a - 1)
+        self.logit0, self.d_logit = -logit_max, 2 * logit_max / (n_logit - 1)
+        self.n_a, self.n_logit = n_a, n_logit
+        log_a = self.log_a0 + self.d_log_a * np.arange(n_a)
+        logit = self.logit0 + self.d_logit * np.arange(n_logit)
+        log_x, log_1mx = -np.logaddexp(0., -logit), -np.logaddexp(0., logit)
+        values = log_clock_ratio(log_x[None], log_1mx[None], np.exp(log_a)[:, None], beta)
+        self.values = torch.as_tensor(values, dtype=torch.float32, device=device).flatten()
+
+    def __call__(self, a, logit):
+        """log J at (a, logit x), tensors of the same shape (float32). NaN inputs (NaN states of a diverged sampler,
+        flagged by Sampler.nan_graphs) give NaN."""
+        def coords(v, v0, dv, n):
+            f = torch.nan_to_num((v - v0) / dv, nan=0.).clamp(0, n - 1)
+            i = f.floor().clamp(max=n - 2)
+            return i.long(), f - i
+        ia, wa = coords(a.clamp_min(1e-30).log(), self.log_a0, self.d_log_a, self.n_a)
+        il, wl = coords(logit, self.logit0, self.d_logit, self.n_logit)
+        v = self.values
+        idx = ia * self.n_logit + il
+        top = v[idx] * (1 - wl) + v[idx + 1] * wl
+        bottom = v[idx + self.n_logit] * (1 - wl) + v[idx + self.n_logit + 1] * wl
+        out = top * (1 - wa) + bottom * wa
+        return torch.where(torch.isnan(a) | torch.isnan(logit), torch.full_like(out, float('nan')), out)
+
+
+# logit grid of the Beta clock quantile tables: sinh-spaced, dense around 0, |logit| up to 740 (beyond the float64
+# range of x and 1 - x, both resolved through log x / log(1 - x))
+CLOCK_LOGIT_GRID = 740. * np.sinh(12. * np.linspace(-1., 1., 30001)) / np.sinh(12.)
+
+
+def clock_logit_quantiles(a, beta, k, v):
+    """
+    logit G^{-1}(u) at the levels u = sigmoid(v), G the law of z_i = rho + (1 - rho) V given z_1 = i on the Beta clock
+    path (rho ~ Beta(a, c k), V ~ Beta(1, k - 1), beta = c k - k + 1). Its density is
+    g(x) ∝ (1 - x)^(k - 2) B(x; a, beta) (the uniform law on {z_i >= rho} integrated over rho), tabulated in logit
+    space on CLOCK_LOGIT_GRID and integrated (trapezoid, in log space) into log G and log(1 - G), with the
+    exponential tails beyond the grid in closed form (exp((a + 1) logit) and exp(-(k - 1) logit)), then inverted by
+    interpolation. Clipped to [-LOGIT_MAX, LOGIT_MAX], non-decreasing.
+    """
+    L = CLOCK_LOGIT_GRID
+    log_x, log_1mx = -np.logaddexp(0., -L), -np.logaddexp(0., L)
+    a = max(a, 1e-12)
+    # log of the density of logit z_i, up to a constant: g(x) x (1 - x)
+    lg = (k - 2) * log_1mx + a * log_x + log_clock_ratio(log_x, log_1mx, a, beta) + log_x + log_1mx
+    cell = np.logaddexp(lg[1:], lg[:-1]) - np.log(2.) + np.log(np.diff(L))
+    head, tail = lg[0] - np.log(a + 1.), lg[-1] - np.log(k - 1.)
+    log_cdf = np.concatenate(([head], np.logaddexp(head, np.logaddexp.accumulate(cell))))
+    log_sf = np.concatenate((np.logaddexp(tail, np.logaddexp.accumulate(cell[::-1]))[::-1], [tail]))
+    logit_u = np.maximum.accumulate(log_cdf - log_sf)
+    return np.maximum.accumulate(np.clip(np.interp(v, logit_u, L), -LOGIT_MAX, LOGIT_MAX))
+
+
 class BetaQuantileTable:
     """
     Tables of the CDF / inverse CDF of the Beta marginals of the Dirichlet path on the sampling grid t_s = s / T,
@@ -343,6 +501,8 @@ class BetaQuantileTable:
                   y = z_{-i} / (1 - z_i) ~ Dir(b_s, ..., b_s), whose fraction with r coordinates after it is
                   Beta(b_s, r b_s).
     For 'cosine' / 'linear', b = 1 and the other coordinates are uniform at every t: only family 0 is needed.
+    Beta clock (noiser.clock_concentration c != 1): family 0 is the law of z_i = rho + (1 - rho) V instead
+    (clock_logit_quantiles), the other coordinates are uniform as well.
 
     Both variables are logits, x as logit(x) = log x - log(1 - x) and the level u as logit(u), so that values within
     1e-300 of 0 or 1 are resolved (z_i is close to 1 at low noise, and with 'sparse' the other coordinates are close
@@ -358,9 +518,14 @@ class BetaQuantileTable:
         # logit of the levels, sinh-spaced: ~0.02 apart around 0, ~4 apart in the (near-linear) tails
         u = v_max * np.sinh(sinh_rate * np.linspace(-1., 1., n_grid)) / np.sinh(sinh_rate)
         self.sticks = bool(np.any(b != 1.)) and k > 2
-        families = [(a, (k - 1) * b)] + ([(b, r * b) for r in range(1, k - 1)] if self.sticks else [])
-        logit = np.stack([np.stack([beta_logit_quantiles(p, q, u) for p, q in zip(ps, qs)])
-                          for ps, qs in families])                     # (F, T, G), non-decreasing in u
+        if getattr(noiser, 'beta_clock', False):
+            c = noiser.clock_concentration
+            clock_a, _ = noiser.get_clock_params(t, k)
+            logit = np.stack([clock_logit_quantiles(float(a_s), c * k - k + 1, k, u) for a_s in clock_a])[None]
+        else:
+            families = [(a, (k - 1) * b)] + ([(b, r * b) for r in range(1, k - 1)] if self.sticks else [])
+            logit = np.stack([np.stack([beta_logit_quantiles(p, q, u) for p, q in zip(ps, qs)])
+                              for ps, qs in families])                     # (F, T, G), non-decreasing in u
         assert np.isfinite(logit).all()
         self.u = torch.as_tensor(u, device=device)
         self.logit = torch.as_tensor(logit, device=device)

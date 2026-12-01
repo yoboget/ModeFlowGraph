@@ -25,7 +25,7 @@ MOLECULES = ('qm9', 'qm9H', 'zinc')
 
 # training settings of checkpoints without them in their metadata (see models.loaders.check_meta)
 META_FALLBACK = {'input': 'state', 'time_input': False, 'num_modes': 1, 'training_method': 'denoiser',
-                 'schedule': 'cosine', 'schedule_c': 2., 'dirichlet_scale': 3.}
+                 'schedule': 'cosine', 'schedule_c': 2., 'dirichlet_scale': 3., 'clock_concentration': 1.}
 
 
 def checkpoint_file(dataset):
@@ -35,10 +35,11 @@ def checkpoint_file(dataset):
 
 def model_config(dataset, model_dir, input=None, dirichlet_scale=None, schedule=None, T=128, sampler='quantile_map',
                  greedy_last_step=True, hyp_selection='sample', temperature=1., lambd=-1., eta=0.,
-                 vf_precision='float32'):
+                 vf_precision='float32', clock_concentration=None):
     """
     config/<dataset>.yaml with the training settings of the checkpoint in model_dir (its metadata), the given
-    input / dirichlet_scale / schedule overriding them (None: those of the checkpoint), and the sampling settings.
+    input / dirichlet_scale / schedule / clock_concentration overriding them (None: those of the checkpoint), and the
+    sampling settings.
     config.denoiser_dir = model_dir: Trainer(..., config) loads the checkpoint (work_type 'sample').
     """
     config = edict(yaml.load(open(f'./config/{dataset}.yaml', 'r'), Loader=yaml.FullLoader))
@@ -52,6 +53,8 @@ def model_config(dataset, model_dir, input=None, dirichlet_scale=None, schedule=
     m.input = input or train['input']
     m.dirichlet_scale = dirichlet_scale if dirichlet_scale is not None else train['dirichlet_scale']
     m.schedule = schedule or train['schedule']
+    m.clock_concentration = (clock_concentration if clock_concentration is not None
+                             else float(train['clock_concentration']))
     m.time_input, m.num_modes = train['time_input'], train['num_modes']
     m.training_method, m.schedule_c = train['training_method'], train['schedule_c']
     m.hyp_loss, m.hyp_temperature = 'mixture', 1.       # training of multi-mode denoisers only
