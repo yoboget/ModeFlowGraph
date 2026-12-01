@@ -136,13 +136,14 @@ def sample_training_graphs(train_set, n, max_num_nodes):
 def results_path(config, root='sweeps'):
     """JSON file of the sampling results (read by misc/plots.py), same format as sample_tuned_sweep.py:
     <root>/<sampler>_<dataset>_<schedule>_scale<dirichlet_scale>.json (prior 'dirichlet'), ..._c<schedule_c>.json
-    otherwise, e.g. sweeps/quantile_map_qm9_cosine_scale3.json."""
+    otherwise, e.g. sweeps/quantile_map_qm9_cosine_scale3.json; prior 'star': star_<sampler>_..._scale<scale>.json."""
     schedule = config.model.get('schedule', 'cosine')
-    if config.model.prior == 'dirichlet':
+    if config.model.prior in ('dirichlet', 'star'):
         param = f'scale{config.model.dirichlet_scale:g}'
     else:
         param = f'c{config.model.schedule_c:g}'
-    return os.path.join(root, f'{config.sampling.id}_{config.dataset}_{schedule}_{param}.json')
+    prefix = 'star_' if config.model.prior == 'star' else ''
+    return os.path.join(root, f'{prefix}{config.sampling.id}_{config.dataset}_{schedule}_{param}.json')
 
 
 def result_key(config, nfe):
@@ -200,7 +201,7 @@ def run_name(config):
         name = f'{name}_lambda{config.sampling.lambd:g}_eta{config.sampling.eta:g}'
     if config.model.get('schedule', 'cosine') != 'cosine':
         name = f"{name}_{config.model.schedule}"
-    if config.model.prior == 'dirichlet':
+    if config.model.prior in ('dirichlet', 'star'):
         return f'{name}_scale{config.model.dirichlet_scale:g}'
     if config.model.get('schedule', 'cosine') == 'linear':
         return name
@@ -217,6 +218,10 @@ def update_config(config, dataset, work_type, args):
     config.model.schedule = args.schedule
     config.model.schedule_c = args.schedule_c
     config.model.dirichlet_scale = args.dirichlet_scale
+    if getattr(args, 'prior', None):
+        config.model.prior = args.prior
+    if getattr(args, 'sampler', None):
+        config.sampling.id = args.sampler
     config.model.input = args.input
     config.model.time_input = args.time_input
     config.model.training_method = args.training_method

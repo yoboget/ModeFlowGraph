@@ -41,6 +41,12 @@ With the 'dirichlet' prior (NoiserDirichlet), G_t is a point on the simplex for 
              a = 1 + alpha(t), with the same numerics as the original (finite difference of tabulated Beta CDFs for
              the C factor, NaNs set to 0, no projection onto the simplex). Not for the schedule 'sparse'.
 
+With the 'star' prior (utils.star.NoiserStar), each element is a point of the segments from the barycenter of the
+simplex to its vertices (at most two distinct coordinates). Two samplers:
+    - 'sid': predict G_1 from G_t, sample it, and noise it again with the star path at u.
+    - 'star_map': deterministic transport of the mixture of the conditional star paths weighted by p(z_1 | G_t)
+             (utils.star.star_map). Only the initial noise and the last step are random.
+
 See utils/noising.py for the dense graph representation and the priors.
 """
 import torch
@@ -51,6 +57,7 @@ from utils.func import get_edge_mask
 from utils.modes import select_mode, to_class_logits
 from utils.noising import (MarginalUniformTransition, PARAMETRIZATIONS, BetaQuantileTable, quantile_map,
                            tuned_step, VectorFieldTable, vector_field_step, sample_nodes, sample_edges, symmetrize_upper)
+from utils.star import star_map
 
 
 class Sampler:
@@ -101,8 +108,9 @@ class Sampler:
         self.n_node_types = n_node_types
         self.n_edge_types = n_edge_types
         self.dirichlet = noiser.prior == 'dirichlet'
-        if self.dirichlet:
-            assert n_edge_types is not None, "The 'dirichlet' prior needs n_edge_types"
+        self.star = noiser.prior == 'star'
+        if self.dirichlet or self.star:
+            assert n_edge_types is not None, f"The '{noiser.prior}' prior needs n_edge_types"
             self.node_transitions = self.edge_transitions = None
             self.node_table = self.edge_table = None    # built on the first 'quantile_map' / 'tuned' call
             self.node_field = self.edge_field = None    # built on the first 'vector_field' call
@@ -130,10 +138,15 @@ class Sampler:
         """
         samplers = {'sid': self.sample_sid, 'dif': self.sample_dif, 'dfm': self.sample_dfm,
                     'quantile_map': self.sample_quantile_map, 'tuned': self.sample_tuned,
-                    'vector_field': self.sample_vector_field}
+                    'vector_field': self.sample_vector_field, 'star_map': self.sample_star_map}
         if method not in samplers:
             raise NotImplementedError(f'Sampling method {method} not implemented. Available: {list(samplers)}')
-        available = ('sid', 'quantile_map', 'tuned', 'vector_field') if self.dirichlet else ('sid', 'dif', 'dfm')
+        if self.dirichlet:
+            available = ('sid', 'quantile_map', 'tuned', 'vector_field')
+        elif self.star:
+            available = ('sid', 'star_map')
+        else:
+            available = ('sid', 'dif', 'dfm')
         if method not in available:
             raise NotImplementedError(f"Sampling method {method} is not available with the '{self.noiser.prior}' "
                                       f"prior. Available: {available}")
@@ -228,6 +241,17 @@ class Sampler:
         argmax with greedy_last_step.
         """
         return self.sample_dirichlet_path(node_mask, quantile_map)
+
+    def sample_star_map(self, node_mask):
+        """
+        Deterministic sampling of the star path (prior 'star', see utils/star.py): from t = t_k to u = t_{k+1}, the
+        exact transport (map 'A', utils.star.star_map) of the mixture sum_i p(z_1 = i | G_t) q_t(. | i) onto the same
+        mixture at u, elementwise for the nodes and the edges (upper triangle, mirrored). The last step returns a draw
+        from the prediction, or its argmax with greedy_last_step.
+        """
+        def step(z_t, p_z1, noiser, k):
+            return star_map(z_t, p_z1, noiser, k / self.T, (k + 1) / self.T)
+        return self.sample_dirichlet_path(node_mask, step, self.noiser, self.noiser)
 
     def sample_tuned(self, node_mask):
         """
@@ -334,7 +358,7 @@ class Sampler:
 
     def sample_prior(self, node_mask):
         """G_0: every node and edge is drawn from the prior (nodes without types are left at 1)."""
-        if self.dirichlet:
+        if self.dirichlet or self.star:
             return self.noiser.sample_prior(node_mask, self.n_node_types, self.n_edge_types)
         bs, n = node_mask.shape
         adj_mask = get_edge_mask(node_mask)

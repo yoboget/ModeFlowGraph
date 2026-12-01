@@ -16,7 +16,7 @@ def load_denoiser(config, loader, extra_features, device, prior,
         loader: Data loader containing training data.
         extra_features: Object containing extra features information.
         device: Device to load models onto (e.g., 'cuda' or 'cpu').
-        prior: Noise prior ('marginal', 'masking' or 'dirichlet').
+        prior: Noise prior ('marginal', 'masking', 'dirichlet' or 'star').
         denoiser_dir: Directory to load pre-trained denoiser model from (optional).
 
     Returns:
@@ -84,7 +84,7 @@ def compatibility_keys(meta):
     keys = ['input', 'time_input', 'num_modes', 'training_method']
     if meta['input'] == 'state' or meta['time_input']:
         keys.append('prior')
-        if meta['prior'] == 'dirichlet':
+        if meta['prior'] in ('dirichlet', 'star'):
             keys += ['dirichlet_scale', 'schedule']
     return keys
 

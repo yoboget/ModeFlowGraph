@@ -7,6 +7,7 @@ from torch_geometric.data import Batch
 
 from utils.extra_feat import ExtraFeatures
 from utils.noising import NoiserDense, NoiserDirichlet, get_distribution
+from utils.star import NoiserStar
 from utils.func import batch_to_dense, get_edge_mask
 from utils.model_input import ModelInput
 from utils.modes import mode_loss, to_class_logits
@@ -67,6 +68,10 @@ class Trainer:
         if self.prior == 'dirichlet':
             self.noiser = NoiserDirichlet(config.model.T, scale=config.model.get('dirichlet_scale', 3.),
                                            schedule=config.model.get('schedule', 'cosine'))
+        elif self.prior == 'star':
+            # dirichlet_scale is the scale of mu(t) (see utils/star.py)
+            self.noiser = NoiserStar(config.model.T, scale=config.model.get('dirichlet_scale', 1.),
+                                     schedule=config.model.get('schedule', 'cosine'))
         else:
             self.noiser = NoiserDense(config.model.T, self.prior, node_marginals, edge_marginals,
                                       schedule_c=config.model.get('schedule_c', 2.),

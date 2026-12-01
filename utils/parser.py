@@ -6,13 +6,13 @@ def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--dataset", type=str,
-        default='zinc',
+        default='qm9',
         help="Name of the dataset. Available: qm9, qm9H, zinc, planar, sbm, enzymes"
     )
 
     parser.add_argument(
         "--work_type", type=str,
-        default='sample', help="Options: train, sample, or train_vs_test (metrics of n_samples_generation "
+        default='train', help="Options: train, sample, or train_vs_test (metrics of n_samples_generation "
                               "training graphs against as many test graphs)"
     )
 
@@ -23,7 +23,7 @@ def parse_args():
 
     parser.add_argument(
         "--denoiser_dir", type=str,
-        default='./checkpoints/zinc/dirichlet4_sparse_feat-tp6weweb/files/', help="Path to the model directory"
+        default=None, help="Path to the model directory"
     )
 
     parser.add_argument(
@@ -73,7 +73,7 @@ def parse_args():
 
     parser.add_argument(
         "--nfe", type=int, nargs='+',
-        default=[32, 64, 128, 512], help="Numbers of sampling steps T (NFE) to sample with, e.g. --nfe 32 64 128 (work_type sample "
+        default=[128], help="Numbers of sampling steps T (NFE) to sample with, e.g. --nfe 32 64 128 (work_type sample "
                            "and sample_tuned_sweep.py). Default: model.T of the config"
     )
 
@@ -106,13 +106,25 @@ def parse_args():
 
     parser.add_argument(
         "--fast_eval", action=argparse.BooleanOptionalAction,
-        default=False, help="work_type sample: evaluate as during training, i.e. log.n_val_samples graphs against the "
+        default=True, help="work_type sample: evaluate as during training, i.e. log.n_val_samples graphs against the "
                             "validation set, without NSPDK and PGD"
     )
 
     parser.add_argument(
+        "--prior", type=str, choices=['marginal', 'masking', 'dirichlet', 'star'],
+        default=None, help="Noise prior (default: model.prior of the config). 'star': each node / edge on the segments "
+                           "from the barycenter of the simplex to its vertices (utils/star.py), with the schedules "
+                           "cosine / linear and --dirichlet_scale as the scale of mu(t)"
+    )
+
+    parser.add_argument(
+        "--sampler", type=str, choices=['sid', 'dif', 'dfm', 'quantile_map', 'tuned', 'vector_field', 'star_map'],
+        default='star_map', help="Sampling method (default: sampling.id of the config)"
+    )
+
+    parser.add_argument(
         "--dirichlet_scale", type=float,
-        default=4, help="prior 'dirichlet': scale of the schedule, alpha(t) = -scale log(1 - t) ('cosine') or "
+        default=1, help="prior 'dirichlet': scale of the schedule, alpha(t) = -scale log(1 - t) ('cosine') or "
                          "scale t ('linear') in z_t ~ Dir(1 + alpha(t) z_1), the exponent in "
                          "alpha(t) = 1 - (1 - t)^scale ('sparse')"
     )
@@ -131,7 +143,7 @@ def parse_args():
 
     parser.add_argument(
         "--schedule", type=str, choices=['cosine', 'linear', 'sparse'],
-        default='sparse', help="Noise schedule. 'cosine': alpha_bar(t) = cos(pi (1 - t) / 2)^c (discrete priors), "
+        default='cosine', help="Noise schedule. 'cosine': alpha_bar(t) = cos(pi (1 - t) / 2)^c (discrete priors), "
                                "alpha(t) = -scale log(1 - t) (dirichlet). 'linear': alpha_bar(t) = t (discrete priors), "
                                "alpha(t) = scale t (dirichlet, alpha_max = 1 + scale as in Dirichlet flow matching). "
                                "'sparse' (dirichlet only): z_t ~ Dir(alpha(t) z_1 + (1 - alpha(t)) 1) with "
